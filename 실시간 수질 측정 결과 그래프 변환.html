@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<script src="https://d3js.org/d3.v7.min.js"></script>
+
+<style>
+body {
+  font-family: Arial;
+  background: #f4f6f9;
+  text-align: center;
+}
+
+.container {
+  width: 800px;
+  margin: auto;
+  background: white;
+  padding: 20px;
+  border-radius: 12px;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+}
+
+button {
+  padding: 6px 10px;
+  margin: 4px;
+  border: none;
+  border-radius: 6px;
+  background: #4a90e2;
+  color: white;
+  cursor: pointer;
+}
+
+button:hover {
+  background: #357ABD;
+}
+
+.line {
+  fill: none;
+  stroke: #4a90e2;
+  stroke-width: 2;
+}
+
+.pred-line {
+  fill: none;
+  stroke: orange;
+  stroke-width: 2;
+  stroke-dasharray: 5;
+}
+
+.dot {
+  fill: #4a90e2;
+  stroke: white;
+  stroke-width: 1;
+}
+
+.warn {
+  fill: red;
+}
+
+.pred-dot {
+  fill: orange;
+}
+
+.threshold {
+  stroke: red;
+  stroke-dasharray: 5;
+}
+
+#status {
+  font-size: 14px;
+}
+</style>
+</head>
+
+<body>
+
+<h2>실시간 측정</h2>
+
+<div class="container">
+
+  <button onclick="nextHour()">1시간 후</button>
+
+  <div>
+    <button onclick="setType('pH')">pH</button>
+    <button onclick="setType('BOD')">BOD</button>
+    <button onclick="setType('COD')">COD</button>
+    <button onclick="setType('SS')">SS</button>
+    <button onclick="setType('DO')">DO</button>
+    <button onclick="setType('TP')">T-P</button>
+    <button onclick="setType('COLI_T')">Total Coliform</button>
+    <button onclick="setType('COLI_F')">Fecal Coliform</button>
+  </div>
+
+  <p id="status"></p>
+
+  <svg id="chart" width="760" height="340"></svg>
+
+</div>
+
+<script>
+
+const svg = d3.select("#chart");
+const width = 760, height = 340;
+const margin = {top:30, bottom:60, left:60, right:30};
+
+let type = "pH";
+let data = [];
+let hour = 0;
+const maxPoints = 12;
+
+function rain(){
+  return Math.random()*10;
+}
+
+function gen(t){
+  switch(t){
+    case "pH": return 6 + Math.random()*3;
+    case "BOD": return Math.random()*10;
+    case "COD": return Math.random()*12;
+    case "SS": return Math.random()*300;
+    case "DO": return 2 + Math.random()*7;
+    case "TP": return Math.random()*0.6;
+    case "COLI_T": return Math.random()*60000;
+    case "COLI_F": return Math.random()*10000;
+  }
+}
+
+const std = {
+  pH: {min:6.5, max:8.5},
+  BOD: {max:5},
+  COD: {max:7},
+  SS: {max:25},
+  DO: {min:5},
+  TP: {max:0.2},
+  COLI_T: {max:5000},
+  COLI_F: {max:1000}
+};
+
+function warn(t,v){
+  let s = std[t];
+  if(!s) return false;
+  if(s.min && v < s.min) return true;
+  if(s.max && v > s.max) return true;
+  return false;
+}
+
+function nextHour(){
+
+  let value = gen(type);
+  let r = rain();
+
+  let time = new Date(2024,0,1,hour);
+  hour++;
+
+  data.push({time, value, rain:r});
+
+  if(data.length > maxPoints) data.shift();
+
+  updateStatus();
+  draw();
+}
+
+function updateStatus(){
+
+  let last = data[data.length-1];
+  if(!last) return;
+
+  document.getElementById("status").innerText =
+    warn(type,last.value)
+    ? "!!!경고!!!"
+    : "보통";
+}
+
+function predict(){
+
+  if(data.length < 2) return null;
+
+  let n = data.length;
+  let sx=0, sy=0, sxy=0, sx2=0;
+
+  data.forEach((d,i)=>{
+    sx += i;
+    sy += d.value;
+    sxy += i*d.value;
+    sx2 += i*i;
+  });
+
+  let slope = (n*sxy - sx*sy)/(n*sx2 - sx*sx);
+  let intercept = (sy - slope*sx)/n;
+
+  let base = slope*n + intercept;
+
+  let r = data[data.length-1].rain;
+
+  if(type === "BOD" || type === "COD" || type === "SS"){
+    base += r*0.3;
+  }
+
+  if(type === "pH"){
+    base -= r*0.05;
+  }
+
+  return base;
+}
+
+function draw(){
+
+  svg.selectAll("*").remove();
+
+  if(data.length === 0) return;
+
+  const x = d3.scaleTime()
+    .domain([
+      data[0].time,
+      new Date(data[data.length-1].time.getTime()+3600000)
+    ])
+    .range([margin.left,width-margin.right]);
+
+  const y = d3.scaleLinear()
+    .domain([
+      d3.min(data,d=>d.value)-1,
+      d3.max(data,d=>d.value)+1
+    ])
+    .range([height-margin.bottom,margin.top]);
+
+  svg.append("g")
+    .attr("transform",`translate(0,${height-margin.bottom})`)
+    .call(d3.axisBottom(x).ticks(6).tickFormat(d3.timeFormat("%H:%M")));
+
+  svg.append("g")
+    .attr("transform",`translate(${margin.left},0)`)
+    .call(d3.axisLeft(y));
+
+  svg.append("path")
+    .datum(data)
+    .attr("class","line")
+    .attr("d", d3.line()
+      .x(d=>x(d.time))
+      .y(d=>y(d.value))
+    );
+
+  svg.selectAll("circle")
+    .data(data)
+    .enter()
+    .append("circle")
+    .attr("cx",d=>x(d.time))
+    .attr("cy",d=>y(d.value))
+    .attr("r",5)
+    .attr("class",d=>warn(type,d.value)?"warn":"dot");
+
+  let s = std[type];
+
+  if(s){
+    if(s.max){
+      svg.append("line")
+        .attr("class","threshold")
+        .attr("x1",margin.left)
+        .attr("x2",width-margin.right)
+        .attr("y1",y(s.max))
+        .attr("y2",y(s.max));
+    }
+
+    if(s.min){
+      svg.append("line")
+        .attr("class","threshold")
+        .attr("x1",margin.left)
+        .attr("x2",width-margin.right)
+        .attr("y1",y(s.min))
+        .attr("y2",y(s.min));
+    }
+  }
+
+  let p = predict();
+
+  if(p){
+
+    let last = data[data.length-1];
+    let next = new Date(last.time.getTime()+3600000);
+
+    svg.append("path")
+      .datum([
+        last,
+        {time:next,value:p}
+      ])
+      .attr("class","pred-line")
+      .attr("d", d3.line()
+        .x(d=>x(d.time))
+        .y(d=>y(d.value))
+      );
+
+    svg.append("circle")
+      .attr("cx",x(next))
+      .attr("cy",y(p))
+      .attr("r",6)
+      .attr("class","pred-dot");
+  }
+}
+
+function setType(t){
+  type = t;
+  data = [];
+  hour = 0;
+  document.getElementById("status").innerText = "";
+  draw();
+}
+
+setType("pH");
+
+</script>
+
+</body>
+</html>
